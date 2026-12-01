@@ -720,8 +720,8 @@ export function ReportReader() {
       )}
 
       {/* Uploaded Reports History Table */}
-      <Card className="overflow-hidden">
-        <CardHeader className="border-b border-border bg-card p-5">
+      <Card className="overflow-visible">
+        <CardHeader className="rounded-t-xl border-b border-border bg-card p-5">
           <div className="flex flex-col gap-4">
             <CardTitle className="text-base font-bold uppercase tracking-wide text-primary">
               Relatórios Enviados — {formatYearMonthLabel(selectedYearMonth)}

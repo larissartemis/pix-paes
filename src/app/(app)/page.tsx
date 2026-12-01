@@ -27,15 +27,6 @@ export default function HomePage() {
 
   return (
     <div className="mx-auto max-w-5xl space-y-6 px-4 py-6">
-      <div className="space-y-1">
-        <h1 className="text-2xl font-bold tracking-tight text-foreground">
-          Painel Pix Pães
-        </h1>
-        <p className="text-sm text-muted-foreground">
-          Controle de clientes, relatórios diários e conferência de PIX.
-        </p>
-      </div>
-
       <div className="grid gap-4 sm:grid-cols-2 lg:grid-cols-3">
         {/* Card 1: Clientes (Ativo) */}
         <Card className="flex flex-col justify-between border-primary/20">
@@ -54,7 +45,7 @@ export default function HomePage() {
           </CardHeader>
           <CardContent>
             <Link href="/clientes" className="block">
-              <Button variant="outline" className="w-full">
+              <Button className="w-full">
                 Gerenciar clientes
                 <ArrowRight className="h-4 w-4" />
               </Button>

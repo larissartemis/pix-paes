@@ -1,3 +1,12 @@
+const CACHE_NAME = "pix-paes-v2";
+const PRECACHE_ASSETS = [
+  "/manifest.json",
+  "/por.traineddata.gz",
+  "/icons/favicon-zoom.png",
+  "/icons/icon-192.png",
+  "/icons/icon-512.png",
+];
+
 const DB_NAME = "pix-paes-share";
 const STORE_NAME = "shared";
 const RECORD_KEY = "latest";
@@ -28,17 +37,32 @@ async function saveSharedPayload(payload) {
 }
 
 self.addEventListener("install", (event) => {
-  event.waitUntil(self.skipWaiting());
+  event.waitUntil(
+    caches
+      .open(CACHE_NAME)
+      .then((cache) => cache.addAll(PRECACHE_ASSETS))
+      .catch(() => {})
+      .then(() => self.skipWaiting())
+  );
 });
 
 self.addEventListener("activate", (event) => {
-  event.waitUntil(self.clients.claim());
+  event.waitUntil(
+    caches
+      .keys()
+      .then((keys) =>
+        Promise.all(
+          keys.filter((k) => k !== CACHE_NAME).map((k) => caches.delete(k))
+        )
+      )
+      .then(() => self.clients.claim())
+  );
 });
 
 self.addEventListener("fetch", (event) => {
   const url = new URL(event.request.url);
 
-  // Intercept Web Share Target POST requests
+  // Intercept Web Share Target POST requests (suporta 1 ou múltiplos arquivos)
   if (url.pathname === "/share-target" && event.request.method === "POST") {
     event.respondWith(
       (async () => {
@@ -47,42 +71,73 @@ self.addEventListener("fetch", (event) => {
           const title = formData.get("title")?.toString() || "";
           const text = formData.get("text")?.toString() || "";
           const sharedUrl = formData.get("url")?.toString() || "";
-          const files = formData.getAll("file");
-          const firstFile = files.find((f) => f && typeof f !== "string" && f.size > 0);
+          const rawFiles = formData
+            .getAll("file")
+            .filter((f) => f && typeof f !== "string" && f.size > 0);
 
-          let filePayload = null;
-          if (firstFile) {
-            const buffer = await firstFile.arrayBuffer();
-            filePayload = {
-              name: firstFile.name || "comprovante",
-              type: firstFile.type || "application/octet-stream",
-              size: firstFile.size,
-              buffer,
-            };
-          }
+          const files = await Promise.all(
+            rawFiles.map(async (f) => ({
+              name: f.name || "comprovante",
+              type: f.type || "application/octet-stream",
+              size: f.size,
+              buffer: await f.arrayBuffer(),
+            }))
+          );
 
           await saveSharedPayload({
             title,
             text,
             url: sharedUrl,
-            file: filePayload,
+            file: files[0] || null,
+            files,
             receivedAt: Date.now(),
           });
 
-          return Response.redirect("/?shared=1", 303);
+          return Response.redirect("/leitor?shared=1", 303);
         } catch (err) {
           console.error("[SW] Error handling share-target:", err);
-          return Response.redirect("/?shared_error=1", 303);
+          return Response.redirect("/leitor?shared_error=1", 303);
         }
       })()
     );
     return;
   }
 
-  // Standard network-first pass-through for app routes and assets
-  if (event.request.method === "GET") {
+  if (event.request.method !== "GET") return;
+  if (url.origin !== self.location.origin) return;
+  if (url.pathname.startsWith("/api/")) return;
+
+  // Cache-first for OCR traineddata and static icons
+  if (
+    url.pathname === "/por.traineddata.gz" ||
+    url.pathname.startsWith("/icons/")
+  ) {
     event.respondWith(
-      fetch(event.request).catch(() => caches.match(event.request))
+      caches.match(event.request).then(
+        (cached) =>
+          cached ||
+          fetch(event.request).then((res) => {
+            if (res.ok) {
+              const copy = res.clone();
+              caches.open(CACHE_NAME).then((c) => c.put(event.request, copy));
+            }
+            return res;
+          })
+      )
     );
+    return;
   }
+
+  // Network-first with cache fallback for app routes and assets
+  event.respondWith(
+    fetch(event.request)
+      .then((res) => {
+        if (res.ok && event.request.mode === "navigate") {
+          const copy = res.clone();
+          caches.open(CACHE_NAME).then((c) => c.put(event.request, copy));
+        }
+        return res;
+      })
+      .catch(() => caches.match(event.request))
+  );
 });

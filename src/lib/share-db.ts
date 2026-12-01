@@ -10,6 +10,7 @@ export interface SharedPayload {
   text: string;
   url: string;
   file: SharedFilePayload | null;
+  files?: SharedFilePayload[];
   receivedAt: number;
 }
 

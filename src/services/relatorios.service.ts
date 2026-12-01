@@ -1,6 +1,9 @@
 import { supabase } from "@/lib/supabase";
 import type { ReportPixRow } from "@/lib/report-parser";
-import { areTransactionIdsEquivalent } from "@/services/comprovantes.service";
+import {
+  areNamesCompatibleForMatch,
+  areTransactionIdsEquivalent,
+} from "@/services/comprovantes.service";
 import type { Tables, TablesInsert } from "@/types/database.types";
 
 export type RelatorioRow = Tables<"relatorios">;
@@ -349,29 +352,7 @@ function normalizePersonName(raw: string | null | undefined): string {
 }
 
 function areNamesCompatible(nameA: string, nameB: string): boolean {
-  const normA = normalizePersonName(nameA);
-  const normB = normalizePersonName(nameB);
-  if (!normA || !normB) return false;
-  if (normA === normB) return true;
-  if (normA.includes(normB) || normB.includes(normA)) return true;
-
-  const stopWords = new Set(["DE", "DA", "DO", "DAS", "DOS", "E"]);
-  const tokensA = normA
-    .split(" ")
-    .filter((t) => t.length >= 2 && !stopWords.has(t));
-  const tokensB = normB
-    .split(" ")
-    .filter((t) => t.length >= 2 && !stopWords.has(t));
-
-  if (tokensA.length === 0 || tokensB.length === 0) return false;
-
-  // First name must match and at least one other significant token must match
-  if (tokensA[0] !== tokensB[0]) return false;
-  if (tokensA.length === 1 || tokensB.length === 1) return true;
-
-  const setB = new Set(tokensB.slice(1));
-  const sharedRest = tokensA.slice(1).filter((t) => setB.has(t));
-  return sharedRest.length >= 1;
+  return areNamesCompatibleForMatch(nameA, nameB);
 }
 
 function parseTimeToMinutes(timeStr: string | null | undefined): number | null {

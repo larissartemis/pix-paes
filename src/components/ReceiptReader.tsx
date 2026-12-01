@@ -7,7 +7,9 @@ import {
   AlertTriangle,
   Check,
   CheckCircle2,
+  ChevronDown,
   ClipboardPaste,
+  FileText,
   History,
   Link2,
   Loader2,
@@ -15,6 +17,8 @@ import {
   Trash2,
   Upload,
   X,
+  ZoomIn,
+  ZoomOut,
 } from "lucide-react";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
@@ -37,7 +41,9 @@ import { clientesService, type ClienteRow } from "@/services/clientes.service";
 import {
   buildComprovanteDefaults,
   comprovantesService,
+  computeReceiptMatchPercent,
   isSameReceiptComposite,
+  normalizeText,
   suggestClientesForReceipt,
   type RelatorioMatchCandidate,
 } from "@/services/comprovantes.service";
@@ -54,9 +60,13 @@ interface BulkReceiptItem {
   fileName: string;
   status: "new" | "duplicate_db" | "duplicate_batch" | "error";
   errorMessage?: string;
+  duplicateReason?: string;
+  previewUrl?: string;
+  previewIsPdf?: boolean;
   receipt?: ParsedReceipt;
   selected: boolean;
   selectedClienteId: string;
+  linkPayerNameToCliente?: boolean;
   reportDate?: string;
   matchedRelatorio?: RelatorioMatchCandidate;
   confirmRelatorioLink: boolean | null;
@@ -132,12 +142,29 @@ function getMimeTypeFromName(name: string): string {
   return "image/jpeg";
 }
 
+function maskAmountInput(raw: string): string {
+  const digits = raw.replace(/\D/g, "").replace(/^0+(?=\d)/, "");
+  if (!digits) return "";
+  return (Number(digits) / 100).toFixed(2);
+}
+
+function formatMaskedAmount(value: string): string {
+  if (!value) return "";
+  const num = Number(value);
+  if (!Number.isFinite(num)) return "";
+  return num.toLocaleString("pt-BR", {
+    minimumFractionDigits: 2,
+    maximumFractionDigits: 2,
+  });
+}
+
 interface ClientPickerProps {
   id: string;
   clientes: ClienteRow[];
   clientesLoaded: boolean;
   value: string;
   onChange: (clienteId: string) => void;
+  onCreate?: (nome: string) => Promise<void> | void;
   placeholder?: string;
 }
 
@@ -147,6 +174,7 @@ function ClientPicker({
   clientesLoaded,
   value,
   onChange,
+  onCreate,
   placeholder = "Clique e digite para buscar um cliente...",
 }: ClientPickerProps) {
   const [query, setQuery] = useState("");
@@ -154,16 +182,15 @@ function ClientPicker({
   const selectedCliente = clientes.find((cliente) => cliente.id === value);
 
   const filteredClientes = clientes.filter((cliente) => {
-    const normalizedQuery = query.trim().toLocaleLowerCase();
+    const normalizedQuery = normalizeText(query);
     if (!normalizedQuery) return true;
-    return [
-      cliente.nome_loja,
-      ...(cliente.nomes_comprovante ?? []),
-      ...(cliente.nomes_relatorio ?? []),
-    ]
-      .join(" ")
-      .toLocaleLowerCase()
-      .includes(normalizedQuery);
+    return normalizeText(
+      [
+        cliente.nome_loja,
+        ...(cliente.nomes_comprovante ?? []),
+        ...(cliente.nomes_relatorio ?? []),
+      ].join(" ")
+    ).includes(normalizedQuery);
   });
 
   function chooseCliente(cliente: ClienteRow) {
@@ -207,26 +234,65 @@ function ClientPicker({
           className="absolute inset-x-0 top-full z-20 mt-1 max-h-56 overflow-y-auto rounded-xl border border-border bg-card p-1 shadow-lg"
         >
           {filteredClientes.length > 0 ? (
-            filteredClientes.map((cliente) => (
-              <button
-                key={cliente.id}
-                type="button"
-                role="option"
-                aria-selected={value === cliente.id}
-                onMouseDown={(event) => event.preventDefault()}
-                onClick={() => chooseCliente(cliente)}
-                className={cn(
-                  "w-full rounded-lg px-3 py-2 text-left text-sm text-foreground hover:bg-accent",
-                  value === cliente.id && "bg-primary/10 font-medium"
+            <>
+              {filteredClientes.map((cliente) => (
+                <button
+                  key={cliente.id}
+                  type="button"
+                  role="option"
+                  aria-selected={value === cliente.id}
+                  onMouseDown={(event) => event.preventDefault()}
+                  onClick={() => chooseCliente(cliente)}
+                  className={cn(
+                    "w-full rounded-lg px-3 py-2 text-left text-sm text-foreground hover:bg-accent",
+                    value === cliente.id && "bg-primary/10 font-medium"
+                  )}
+                >
+                  {cliente.nome_loja}
+                </button>
+              ))}
+              {onCreate &&
+                query.trim() &&
+                !filteredClientes.some(
+                  (c) =>
+                    normalizeText(c.nome_loja) === normalizeText(query)
+                ) && (
+                  <button
+                    type="button"
+                    onMouseDown={(event) => event.preventDefault()}
+                    onClick={() => {
+                      const nome = query.trim();
+                      setOpen(false);
+                      setQuery(nome);
+                      void onCreate(nome);
+                    }}
+                    className="mt-1 w-full cursor-pointer rounded-lg border border-primary/40 bg-primary/5 px-3 py-2 text-left text-sm font-medium text-primary hover:bg-primary/10"
+                  >
+                    + Criar cliente &quot;{query.trim()}&quot;
+                  </button>
                 )}
-              >
-                {cliente.nome_loja}
-              </button>
-            ))
+            </>
           ) : (
-            <p className="px-3 py-2 text-sm text-muted-foreground">
-              Nenhum cliente encontrado.
-            </p>
+            <div className="px-3 py-2">
+              <p className="text-sm text-muted-foreground">
+                Nenhum cliente encontrado.
+              </p>
+              {onCreate && query.trim() && (
+                <button
+                  type="button"
+                  onMouseDown={(event) => event.preventDefault()}
+                  onClick={() => {
+                    const nome = query.trim();
+                    setOpen(false);
+                    setQuery(nome);
+                    void onCreate(nome);
+                  }}
+                  className="mt-1.5 w-full cursor-pointer rounded-lg border border-primary/40 bg-primary/5 px-3 py-2 text-left text-sm font-medium text-primary hover:bg-primary/10"
+                >
+                  + Criar cliente &quot;{query.trim()}&quot;
+                </button>
+              )}
+            </div>
           )}
         </div>
       )}
@@ -247,6 +313,16 @@ function BulkItemFieldsEditor({
 }: BulkItemFieldsEditorProps) {
   const [draftNome, setDraftNome] = useState(item.nomeComprovante);
   const [draftValor, setDraftValor] = useState(item.valor);
+
+  // Sincroniza valor automaticamente (com debounce) para disparar a busca de match no relatório
+  useEffect(() => {
+    if (draftValor === item.valor) return;
+    if (!draftValor || Number(draftValor) <= 0) return;
+    const timer = setTimeout(() => {
+      onUpdate({ valor: draftValor });
+    }, 450);
+    return () => clearTimeout(timer);
+  }, [draftValor, item.valor, onUpdate]);
 
   const clientReceiptNames = selectedCliente?.nomes_comprovante ?? [];
 
@@ -301,9 +377,8 @@ function BulkItemFieldsEditor({
             </span>
             {clientReceiptNames.map((nome, idx) => {
               const isCurrent =
-                draftNome.trim().toLowerCase() === nome.trim().toLowerCase() &&
-                item.nomeComprovante.trim().toLowerCase() ===
-                  nome.trim().toLowerCase();
+                normalizeText(draftNome) === normalizeText(nome) &&
+                normalizeText(item.nomeComprovante) === normalizeText(nome);
               return (
                 <button
                   key={`${nome}-${idx}`}
@@ -336,11 +411,10 @@ function BulkItemFieldsEditor({
             </Label>
             <div className="flex gap-1.5">
               <Input
-                type="number"
-                step="0.01"
-                min="0.01"
-                value={draftValor}
-                onChange={(e) => setDraftValor(e.target.value)}
+                type="text"
+                inputMode="numeric"
+                value={formatMaskedAmount(draftValor)}
+                onChange={(e) => setDraftValor(maskAmountInput(e.target.value))}
                 onKeyDown={(e) => {
                   if (e.key === "Enter") {
                     e.preventDefault();
@@ -349,7 +423,7 @@ function BulkItemFieldsEditor({
                     }
                   }
                 }}
-                placeholder="0.00"
+                placeholder="0,00"
                 className="h-9 text-xs"
               />
               <Button
@@ -418,6 +492,69 @@ function isPassakyReceiver(parsed: ParsedReceipt): boolean {
     doc === "40929283000175" ||
     key.includes("passaky")
   );
+}
+
+async function preprocessImageForOcr(
+  file: File | string
+): Promise<{ input: File | string; isTallMobile: boolean }> {
+  if (typeof window === "undefined" || typeof document === "undefined") {
+    return { input: file, isTallMobile: true };
+  }
+  try {
+    const objectUrl =
+      typeof file === "string" ? file : URL.createObjectURL(file);
+    try {
+      const img = await new Promise<HTMLImageElement>((resolve, reject) => {
+        const image = new Image();
+        image.onload = () => resolve(image);
+        image.onerror = reject;
+        image.src = objectUrl;
+      });
+
+      const isTallMobile = img.height / Math.max(img.width, 1) >= 2.0;
+      const targetWidth = isTallMobile
+        ? img.width < 900
+          ? Math.min(img.width * 3, 1400)
+          : img.width
+        : img.width < 1600
+          ? Math.min(Math.round(img.width * 2.5), 2200)
+          : img.width;
+
+      const scale = targetWidth / img.width;
+      const width = Math.round(img.width * scale);
+      const height = Math.round(img.height * scale);
+
+      const canvas = document.createElement("canvas");
+      canvas.width = width;
+      canvas.height = height;
+      const ctx = canvas.getContext("2d");
+      if (!ctx) return { input: file, isTallMobile };
+
+      ctx.fillStyle = "#ffffff";
+      ctx.fillRect(0, 0, width, height);
+      ctx.imageSmoothingEnabled = true;
+      ctx.imageSmoothingQuality = "high";
+      ctx.filter = isTallMobile
+        ? "grayscale(100%) contrast(135%) brightness(102%)"
+        : "grayscale(100%) contrast(115%) brightness(102%)";
+      ctx.drawImage(img, 0, 0, width, height);
+
+      const blob = await new Promise<Blob | null>((resolve) =>
+        canvas.toBlob(resolve, "image/png")
+      );
+      if (!blob) return { input: file, isTallMobile };
+      return {
+        input: new File([blob], "ocr-enhanced.png", { type: "image/png" }),
+        isTallMobile,
+      };
+    } finally {
+      if (typeof file !== "string") {
+        URL.revokeObjectURL(objectUrl);
+      }
+    }
+  } catch {
+    return { input: file, isTallMobile: true };
+  }
 }
 
 export function ReceiptReader() {
@@ -608,7 +745,7 @@ export function ReceiptReader() {
       const candidateNames = getCandidateNamesForClienteId(
         updatedItem.selectedClienteId
       );
-      const { duplicateDbKeys, matchedRelatorios } =
+      const { duplicateDbKeys, duplicateReasons, matchedRelatorios } =
         await comprovantesService.inspectReceiptCandidates([
           {
             key: updatedItem.id,
@@ -622,7 +759,33 @@ export function ReceiptReader() {
         ]);
 
       const isDupDb = duplicateDbKeys.has(updatedItem.id);
+      const dupReason = duplicateReasons.get(updatedItem.id);
       const matchedRel = matchedRelatorios.get(updatedItem.id);
+
+      const selectedCliente = clientes.find(
+        (c) => c.id === updatedItem.selectedClienteId
+      );
+      const matchPercent = matchedRel
+        ? computeReceiptMatchPercent(
+            {
+              idTransacao: updatedItem.idTransacao,
+              nomes: [
+                updatedItem.nomeComprovante,
+                ...(selectedCliente?.nomes_comprovante ?? []),
+              ],
+              valor: updatedItem.valor,
+              dataTransacao: updatedItem.dataTransacao,
+              horaTransacao: updatedItem.horaTransacao,
+            },
+            {
+              idTransacao: matchedRel.idTransacao,
+              nomeRelatorio: matchedRel.nomeRelatorio,
+              valor: matchedRel.valor,
+              dataTransacao: matchedRel.dataTransacao,
+              horaTransacao: matchedRel.horaTransacao,
+            }
+          ).percent
+        : 0;
 
       setBulkItems((prev) =>
         prev.map((row) => {
@@ -631,22 +794,122 @@ export function ReceiptReader() {
             row.matchedRelatorio?.relatorioId &&
             row.matchedRelatorio.relatorioId === matchedRel?.relatorioId;
 
+          const defaultConfirm =
+            matchedRel && matchPercent === 100 ? true : null;
+
           return {
             ...row,
             status: isDupDb ? "duplicate_db" : row.status,
+            duplicateReason: isDupDb ? dupReason : row.duplicateReason,
             selected: isDupDb ? false : row.selected,
             reportDate: matchedRel?.dataTransacao,
             matchedRelatorio: matchedRel,
             confirmRelatorioLink: matchedRel
               ? sameMatchedRelId
-                ? row.confirmRelatorioLink
-                : null
+                ? row.confirmRelatorioLink ?? defaultConfirm
+                : defaultConfirm
               : null,
           };
         })
       );
     },
     [getCandidateNamesForClienteId]
+  );
+
+  const recheckTimersRef = useRef<Map<string, ReturnType<typeof setTimeout>>>(
+    new Map()
+  );
+
+  const scheduleRecheckItem = useCallback(
+    (updatedItem: BulkReceiptItem, immediate = false) => {
+      const existingTimer = recheckTimersRef.current.get(updatedItem.id);
+      if (existingTimer) {
+        clearTimeout(existingTimer);
+        recheckTimersRef.current.delete(updatedItem.id);
+      }
+
+      if (immediate) {
+        void recheckItemAgainstReportAndDb(updatedItem);
+        return;
+      }
+
+      const timer = setTimeout(() => {
+        recheckTimersRef.current.delete(updatedItem.id);
+        void recheckItemAgainstReportAndDb(updatedItem);
+      }, 450);
+      recheckTimersRef.current.set(updatedItem.id, timer);
+    },
+    [recheckItemAgainstReportAndDb]
+  );
+
+  const previewUrlsRef = useRef<string[]>([]);
+  useEffect(() => {
+    const urls = previewUrlsRef;
+    const timers = recheckTimersRef;
+    return () => {
+      urls.current.forEach((u) => URL.revokeObjectURL(u));
+      timers.current.forEach((t) => clearTimeout(t));
+      timers.current.clear();
+    };
+  }, []);
+
+  const [previewModal, setPreviewModal] = useState<{
+    url: string;
+    fileName: string;
+    isPdf: boolean;
+  } | null>(null);
+  const [previewZoom, setPreviewZoom] = useState(1);
+  const [duplicatesExpanded, setDuplicatesExpanded] = useState(false);
+
+  useEffect(() => {
+    if (!previewModal) return;
+    function onKeyDown(e: KeyboardEvent) {
+      if (e.key === "Escape") setPreviewModal(null);
+    }
+    window.addEventListener("keydown", onKeyDown);
+    return () => window.removeEventListener("keydown", onKeyDown);
+  }, [previewModal]);
+
+  const [, setCreatingClienteFor] = useState<string | null>(null);
+
+  const handleCreateCliente = useCallback(
+    async (item: BulkReceiptItem, nomeLoja: string) => {
+      const nome = nomeLoja.trim();
+      if (!nome) return;
+      setBulkError(null);
+      setCreatingClienteFor(item.id);
+
+      const nomeComprovante = item.nomeComprovante.trim();
+      const { data, error: createError } = await clientesService.create({
+        nome_loja: nome,
+        ativo: true,
+        nomes_comprovante: nomeComprovante ? [nomeComprovante] : [],
+        nomes_relatorio: [],
+      });
+      setCreatingClienteFor(null);
+
+      if (createError || !data) {
+        setBulkError(
+          `Não foi possível criar o cliente: ${
+            createError?.message ?? "erro desconhecido"
+          }`
+        );
+        return;
+      }
+
+      setClientes((prev) =>
+        [...prev, data].sort((a, b) => a.nome_loja.localeCompare(b.nome_loja))
+      );
+      const nextItem: BulkReceiptItem = {
+        ...item,
+        selectedClienteId: data.id,
+      };
+      setBulkItems((prev) =>
+        prev.map((row) => (row.id === item.id ? nextItem : row))
+      );
+      void recheckItemAgainstReportAndDb(nextItem);
+    },
+    [recheckItemAgainstReportAndDb]
   );
 
   const finalizeParsedResults = useCallback(
@@ -656,8 +919,13 @@ export function ReceiptReader() {
         receipt?: ParsedReceipt;
         errorMessage?: string;
         existingHistoryId?: string;
+        file?: File;
       }>
     ) => {
+      // Libera previews anteriores
+      previewUrlsRef.current.forEach((u) => URL.revokeObjectURL(u));
+      previewUrlsRef.current = [];
+
       const baseTimestamp = Date.now();
       const draftItems = rawResults.map((res, idx) => {
         const itemId = `${baseTimestamp}-${idx}`;
@@ -704,7 +972,12 @@ export function ReceiptReader() {
           candidateNames: d.candidateNames,
         }));
 
-      const { duplicateDbKeys, matchedRelatorios, error: inspectError } =
+      const {
+        duplicateDbKeys,
+        duplicateReasons,
+        matchedRelatorios,
+        error: inspectError,
+      } =
         await comprovantesService.inspectReceiptCandidates(lookupCandidates);
 
       if (inspectError) {
@@ -775,18 +1048,56 @@ export function ReceiptReader() {
           (status === "new" ? saveToHistory(res.receipt) : undefined);
 
         const matchedRel = matchedRelatorios.get(itemId);
+        const suggestedCliente = clientes.find(
+          (c) => c.id === suggestedClienteId
+        );
+        const initialMatchPercent = matchedRel
+          ? computeReceiptMatchPercent(
+              {
+                idTransacao: txId,
+                nomes: [
+                  defaults.nome_comprovante,
+                  ...(suggestedCliente?.nomes_comprovante ?? []),
+                ],
+                valor: defaults.valor,
+                dataTransacao: defaults.data_transacao,
+                horaTransacao: defaults.hora_transacao,
+              },
+              {
+                idTransacao: matchedRel.idTransacao,
+                nomeRelatorio: matchedRel.nomeRelatorio,
+                valor: matchedRel.valor,
+                dataTransacao: matchedRel.dataTransacao,
+                horaTransacao: matchedRel.horaTransacao,
+              }
+            ).percent
+          : 0;
+
+        // Sempre guarda a imagem/PDF na memória para visualização quando enviado por arquivo
+        let previewUrl: string | undefined;
+        if (res.file) {
+          previewUrl = URL.createObjectURL(res.file);
+          previewUrlsRef.current.push(previewUrl);
+        }
 
         return {
           id: itemId,
           historyId,
+          previewUrl,
+          previewIsPdf: Boolean(res.file && isPdfFile(res.file)),
           fileName: res.fileName,
           status,
+          duplicateReason:
+            status === "duplicate_db"
+              ? duplicateReasons.get(itemId)
+              : undefined,
           receipt: res.receipt,
           selected: status === "new",
           selectedClienteId: suggestedClienteId,
           reportDate: matchedRel?.dataTransacao,
           matchedRelatorio: matchedRel,
-          confirmRelatorioLink: matchedRel ? null : null,
+          confirmRelatorioLink:
+            matchedRel && initialMatchPercent === 100 ? true : null,
           nomeComprovante: defaults.nome_comprovante,
           valor: defaults.valor,
           dataTransacao: defaults.data_transacao,
@@ -796,7 +1107,28 @@ export function ReceiptReader() {
         };
       });
 
-      setBulkItems(builtItems);
+      const getInitialPriority = (it: BulkReceiptItem) => {
+        if (it.status !== "new") return 3;
+        if (
+          !it.selectedClienteId ||
+          !it.nomeComprovante.trim() ||
+          !it.valor ||
+          !it.dataTransacao
+        ) {
+          return 0;
+        }
+        if (Boolean(it.matchedRelatorio) && it.confirmRelatorioLink === null) {
+          return 1;
+        }
+        return 2;
+      };
+
+      const sortedBuiltItems = [...builtItems].sort(
+        (a, b) => getInitialPriority(a) - getInitialPriority(b)
+      );
+
+      setDuplicatesExpanded(false);
+      setBulkItems(sortedBuiltItems);
     },
     [clientes, saveToHistory]
   );
@@ -903,11 +1235,13 @@ export function ReceiptReader() {
         let ocrWorker: Awaited<
           ReturnType<typeof import("tesseract.js")["createWorker"]>
         > | null = null;
+        let ocrPsmEnum: typeof import("tesseract.js")["PSM"] | null = null;
 
         const getOcrWorker = async () => {
           if (ocrWorker) return ocrWorker;
           setStatusMessage("Carregando motor OCR em português...");
           const { createWorker, PSM } = await import("tesseract.js");
+          ocrPsmEnum = PSM;
           ocrWorker = await createWorker("por", 1, {
             langPath: window.location.origin,
           });
@@ -915,6 +1249,22 @@ export function ReceiptReader() {
             tessedit_pageseg_mode: PSM.SINGLE_COLUMN,
           });
           return ocrWorker;
+        };
+
+        const recognizeWithAdaptivePsm = async (source: File | string) => {
+          const worker = await getOcrWorker();
+          const { input, isTallMobile } = await preprocessImageForOcr(source);
+          if (ocrPsmEnum) {
+            await worker.setParameters({
+              tessedit_pageseg_mode: isTallMobile
+                ? ocrPsmEnum.SINGLE_COLUMN
+                : ocrPsmEnum.AUTO,
+            });
+          }
+          const {
+            data: { text },
+          } = await worker.recognize(input);
+          return text;
         };
 
         if (extractedFiles.some((f) => isImageFile(f))) {
@@ -926,6 +1276,8 @@ export function ReceiptReader() {
           receipt?: ParsedReceipt;
           errorMessage?: string;
         }> = [];
+        const filesByName = new Map<string, File>();
+        for (const f of extractedFiles) filesByName.set(f.name, f);
 
         try {
           for (let i = 0; i < extractedFiles.length; i++) {
@@ -955,12 +1307,9 @@ export function ReceiptReader() {
                     errorMessage: data.error || "Erro ao ler PDF.",
                   });
                 } else if (data.needsOcr && data.images && data.images.length > 0) {
-                  const worker = await getOcrWorker();
                   const pageTexts: string[] = [];
                   for (const imgUrl of data.images) {
-                    const {
-                      data: { text },
-                    } = await worker.recognize(imgUrl);
+                    const text = await recognizeWithAdaptivePsm(imgUrl);
                     if (text) pageTexts.push(text);
                   }
                   const parsed = parseReceiptText(pageTexts.join("\n"), "pdf");
@@ -980,10 +1329,7 @@ export function ReceiptReader() {
                   });
                 }
               } else {
-                const worker = await getOcrWorker();
-                const {
-                  data: { text },
-                } = await worker.recognize(current);
+                const text = await recognizeWithAdaptivePsm(current);
                 const parsed = parseReceiptText(text, "image");
                 rawResults.push({
                   fileName: current.name,
@@ -1006,7 +1352,9 @@ export function ReceiptReader() {
           }
         }
 
-        await finalizeParsedResults(rawResults);
+        await finalizeParsedResults(
+          rawResults.map((r) => ({ ...r, file: filesByName.get(r.fileName) }))
+        );
       } catch (err) {
         console.error("[Bulk] Error:", err);
         setError("Não foi possível processar os arquivos enviados.");
@@ -1038,21 +1386,28 @@ export function ReceiptReader() {
 
     if (hasSharedError) {
       setError("Ocorreu um erro ao receber o arquivo compartilhado.");
-      window.history.replaceState({}, "", "/");
+      window.history.replaceState({}, "", "/leitor");
       return;
     }
 
     if (isShared) {
-      window.history.replaceState({}, "", "/");
+      window.history.replaceState({}, "", "/leitor");
       (async () => {
         const payload = await consumeSharedPayload();
         if (!payload) return;
 
-        if (payload.file) {
-          const file = new File([payload.file.buffer], payload.file.name, {
-            type: payload.file.type,
-          });
-          await processBulkFiles([file]);
+        const sharedFilesList =
+          payload.files && payload.files.length > 0
+            ? payload.files
+            : payload.file
+              ? [payload.file]
+              : [];
+
+        if (sharedFilesList.length > 0) {
+          const files = sharedFilesList.map(
+            (f) => new File([f.buffer], f.name, { type: f.type })
+          );
+          await processBulkFiles(files);
           return;
         }
 
@@ -1308,21 +1663,124 @@ export function ReceiptReader() {
           </CardHeader>
 
           <CardContent className="space-y-4">
-            {bulkItems.some(
-              (item) =>
-                item.status === "duplicate_db" ||
-                item.status === "duplicate_batch"
-            ) && (
-              <div
-                role="alert"
-                className="rounded-xl border border-destructive/30 bg-destructive/10 px-3.5 py-3 text-sm text-destructive"
-              >
-                <p className="font-semibold">
-                  Foram encontrados comprovantes duplicados. Eles não serão
-                  salvos novamente.
-                </p>
-              </div>
-            )}
+            {(() => {
+              const duplicateItems = bulkItems.filter(
+                (item) =>
+                  item.status === "duplicate_db" ||
+                  item.status === "duplicate_batch"
+              );
+              if (duplicateItems.length === 0) return null;
+
+              return (
+                <div
+                  role="alert"
+                  className="rounded-xl border border-destructive/30 bg-destructive/10 px-3.5 py-3 text-sm text-destructive"
+                >
+                  <button
+                    type="button"
+                    onClick={() => setDuplicatesExpanded((v) => !v)}
+                    aria-expanded={duplicatesExpanded}
+                    className="flex w-full cursor-pointer items-center justify-between gap-2 text-left"
+                  >
+                    <span className="font-semibold">
+                      Foram encontrados comprovantes duplicados. Eles não serão
+                      salvos novamente.
+                    </span>
+                    <span className="inline-flex shrink-0 items-center gap-1 text-xs font-semibold">
+                      {duplicatesExpanded
+                        ? "Ocultar detalhes"
+                        : `Ver detalhes (${duplicateItems.length})`}
+                      <ChevronDown
+                        className={cn(
+                          "h-4 w-4 transition-transform",
+                          duplicatesExpanded && "rotate-180"
+                        )}
+                      />
+                    </span>
+                  </button>
+
+                  {duplicatesExpanded && (
+                    <div className="mt-3 space-y-2 border-t border-destructive/20 pt-3">
+                      {duplicateItems.map((dup) => (
+                        <div
+                          key={dup.id}
+                          className="flex items-start justify-between gap-3 rounded-lg border border-destructive/20 bg-card px-3 py-2.5 text-xs text-foreground"
+                        >
+                          <div className="min-w-0 flex-1 space-y-0.5">
+                            <div className="flex flex-wrap items-center gap-2">
+                              <span className="font-semibold text-foreground">
+                                {dup.nomeComprovante ||
+                                  "Pagador não identificado"}
+                              </span>
+                              <Badge variant="outline" className="text-[10px]">
+                                {dup.status === "duplicate_db"
+                                  ? "Já cadastrado no banco"
+                                  : "Duplicado no lote"}
+                              </Badge>
+                            </div>
+                            <p className="text-muted-foreground">
+                              {dup.valor ? `R$ ${dup.valor}` : "Sem valor"}
+                              {dup.dataTransacao
+                                ? ` • ${formatReportDate(dup.dataTransacao)}`
+                                : ""}
+                              {dup.horaTransacao
+                                ? ` às ${dup.horaTransacao}`
+                                : ""}
+                              {dup.bancoPagador
+                                ? ` • ${dup.bancoPagador}`
+                                : ""}
+                            </p>
+                            {dup.idTransacao && (
+                              <p className="truncate font-mono text-[11px] text-muted-foreground">
+                                ID: {dup.idTransacao}
+                              </p>
+                            )}
+                            {dup.duplicateReason && (
+                              <p className="text-[11px] text-destructive">
+                                {dup.duplicateReason}
+                              </p>
+                            )}
+                          </div>
+
+                          {dup.previewUrl && (
+                            <button
+                              type="button"
+                              onClick={() => {
+                                setPreviewZoom(1);
+                                setPreviewModal({
+                                  url: dup.previewUrl!,
+                                  fileName: dup.fileName,
+                                  isPdf: Boolean(dup.previewIsPdf),
+                                });
+                              }}
+                              title="Clique para ampliar o comprovante"
+                              aria-label="Abrir visualização do comprovante duplicado"
+                              className="group relative h-12 w-12 shrink-0 cursor-pointer overflow-hidden rounded-lg border border-border bg-muted/40 shadow-xs transition hover:ring-2 hover:ring-primary/60"
+                            >
+                              {dup.previewIsPdf ? (
+                                <div className="flex h-full w-full flex-col items-center justify-center gap-0.5 text-primary">
+                                  <FileText className="h-4 w-4" />
+                                  <span className="text-[9px] font-bold">
+                                    PDF
+                                  </span>
+                                </div>
+                              ) : (
+                                /* eslint-disable-next-line @next/next/no-img-element */
+                                <img
+                                  src={dup.previewUrl}
+                                  alt={dup.fileName}
+                                  className="h-full w-full object-cover"
+                                />
+                              )}
+                            </button>
+                          )}
+                        </div>
+                      ))}
+                    </div>
+                  )}
+                </div>
+              );
+            })()}
 
             {newItemsCount === 0 ? (
               <div className="rounded-xl border border-border bg-secondary/40 p-4 text-center text-sm text-muted-foreground">
@@ -1340,9 +1798,57 @@ export function ReceiptReader() {
                       !item.valor ||
                       !item.dataTransacao;
 
+                    const selectedCliente = clientes.find(
+                      (c) => c.id === item.selectedClienteId
+                    );
+
+                    const reportMatch = item.matchedRelatorio
+                      ? computeReceiptMatchPercent(
+                          {
+                            idTransacao: item.idTransacao,
+                            nomes: [
+                              item.nomeComprovante,
+                              ...(selectedCliente?.nomes_comprovante ?? []),
+                            ],
+                            valor: item.valor,
+                            dataTransacao: item.dataTransacao,
+                            horaTransacao: item.horaTransacao,
+                          },
+                          {
+                            idTransacao: item.matchedRelatorio.idTransacao,
+                            nomeRelatorio: item.matchedRelatorio.nomeRelatorio,
+                            valor: item.matchedRelatorio.valor,
+                            dataTransacao: item.matchedRelatorio.dataTransacao,
+                            horaTransacao: item.matchedRelatorio.horaTransacao,
+                          }
+                        )
+                      : null;
+
+                    const suggestedRelatorioCliente =
+                      !item.selectedClienteId &&
+                      clientesLoaded &&
+                      item.matchedRelatorio &&
+                      reportMatch &&
+                      reportMatch.percent >= 80
+                        ? (suggestClientesForReceipt(
+                            item.matchedRelatorio.nomeRelatorio,
+                            clientes
+                          )[0]?.cliente ?? null)
+                        : null;
+
+                    const trimmedPayerName = item.nomeComprovante.trim();
+                    const payerAlreadyLinkedToSelected =
+                      Boolean(selectedCliente) &&
+                      Boolean(trimmedPayerName) &&
+                      (selectedCliente?.nomes_comprovante ?? []).some(
+                        (n) =>
+                          normalizeText(n) === normalizeText(trimmedPayerName)
+                      );
+
                     return (
                     <div
                       key={item.id}
+                      id={`receipt-card-${item.id}`}
                       className={cn(
                         "space-y-2.5 rounded-xl border p-3.5 transition-colors",
                         hasUnidentifiedData
@@ -1371,15 +1877,14 @@ export function ReceiptReader() {
                               {item.nomeComprovante ||
                                 "Pagador não identificado"}
                             </p>
-                            <p className="truncate text-xs text-muted-foreground">
-                              {item.fileName}
-                              {item.dataTransacao
-                                ? ` • ${item.dataTransacao}`
-                                : ""}
-                              {item.horaTransacao
-                                ? ` ${item.horaTransacao}`
-                                : ""}
-                            </p>
+                            {(item.dataTransacao || item.horaTransacao) && (
+                              <p className="truncate text-xs text-muted-foreground">
+                                {item.dataTransacao}
+                                {item.horaTransacao
+                                  ? ` ${item.horaTransacao}`
+                                  : ""}
+                              </p>
+                            )}
                             {item.reportDate && (
                               <p className="text-xs font-medium text-primary">
                                 Será vinculado ao relatório de{" "}
@@ -1394,9 +1899,38 @@ export function ReceiptReader() {
                           </div>
                         </label>
 
-                        <span className="shrink-0 text-sm font-bold text-primary">
-                          {item.valor ? `R$ ${item.valor}` : "Sem valor"}
-                        </span>
+                        {item.previewUrl && (
+                          <button
+                            type="button"
+                            onClick={() => {
+                              setPreviewZoom(1);
+                              setPreviewModal({
+                                url: item.previewUrl!,
+                                fileName: item.fileName,
+                                isPdf: Boolean(item.previewIsPdf),
+                              });
+                            }}
+                            title="Clique para ampliar o comprovante"
+                            aria-label="Abrir visualização do comprovante"
+                            className="group relative h-14 w-14 shrink-0 cursor-pointer overflow-hidden rounded-lg border border-border bg-muted/40 shadow-xs transition hover:ring-2 hover:ring-primary/60"
+                          >
+                            {item.previewIsPdf ? (
+                              <div className="flex h-full w-full flex-col items-center justify-center gap-0.5 text-primary">
+                                <FileText className="h-5 w-5" />
+                                <span className="text-[10px] font-bold">
+                                  PDF
+                                </span>
+                              </div>
+                            ) : (
+                              /* eslint-disable-next-line @next/next/no-img-element */
+                              <img
+                                src={item.previewUrl}
+                                alt={item.fileName}
+                                className="h-full w-full object-cover transition-transform group-hover:scale-105"
+                              />
+                            )}
+                          </button>
+                        )}
                       </div>
 
                       {item.selected && (
@@ -1436,7 +1970,79 @@ export function ReceiptReader() {
                                 }
                               }}
                               placeholder="Selecione e digite o nome do cliente..."
+                              onCreate={(nome) =>
+                                handleCreateCliente(item, nome)
+                              }
                             />
+                            {!item.selectedClienteId &&
+                              clientesLoaded &&
+                              suggestedRelatorioCliente && (
+                                <div className="flex flex-wrap items-center gap-2">
+                                  <Button
+                                    type="button"
+                                    size="sm"
+                                    variant="default"
+                                    onClick={() => {
+                                      const nextItem: BulkReceiptItem = {
+                                        ...item,
+                                        selectedClienteId:
+                                          suggestedRelatorioCliente.id,
+                                        linkPayerNameToCliente: true,
+                                      };
+                                      setBulkItems((prev) =>
+                                        prev.map((row) =>
+                                          row.id === item.id ? nextItem : row
+                                        )
+                                      );
+                                      void recheckItemAgainstReportAndDb(
+                                        nextItem
+                                      );
+                                    }}
+                                    className="h-8 text-xs"
+                                  >
+                                    <Sparkles className="h-3.5 w-3.5" />
+                                    Comprovante de{" "}
+                                    {suggestedRelatorioCliente.nome_loja}
+                                  </Button>
+                                </div>
+                              )}
+
+                            {selectedCliente &&
+                              trimmedPayerName &&
+                              !payerAlreadyLinkedToSelected && (
+                                <label className="flex cursor-pointer items-center gap-2 pt-0.5 text-xs text-foreground">
+                                  <input
+                                    type="checkbox"
+                                    checked={Boolean(
+                                      item.linkPayerNameToCliente
+                                    )}
+                                    onChange={(e) =>
+                                      setBulkItems((prev) =>
+                                        prev.map((row) =>
+                                          row.id === item.id
+                                            ? {
+                                                ...row,
+                                                linkPayerNameToCliente:
+                                                  e.target.checked,
+                                              }
+                                            : row
+                                        )
+                                      )
+                                    }
+                                    className="h-4 w-4 rounded border-input accent-primary"
+                                  />
+                                  <span>
+                                    Vincular pagador{" "}
+                                    <strong className="font-semibold">
+                                      {trimmedPayerName}
+                                    </strong>{" "}
+                                    a{" "}
+                                    <strong className="font-semibold">
+                                      {selectedCliente.nome_loja}
+                                    </strong>
+                                  </span>
+                                </label>
+                              )}
                           </div>
 
                           <BulkItemFieldsEditor
@@ -1476,11 +2082,13 @@ export function ReceiptReader() {
                                 );
                               }
 
-                              void recheckItemAgainstReportAndDb(nextItem);
+                              scheduleRecheckItem(nextItem, false);
                             }}
                           />
 
-                          {item.matchedRelatorio && (
+                          {item.matchedRelatorio && reportMatch && (() => {
+                            const match = reportMatch;
+                            return (
                             <div
                               className={cn(
                                 "space-y-2.5 rounded-xl border p-3 sm:col-span-2",
@@ -1494,10 +2102,22 @@ export function ReceiptReader() {
                               <div className="flex flex-wrap items-start justify-between gap-2">
                                 <div className="space-y-0.5">
                                   <p className="text-xs font-bold text-foreground">
-                                    Este comprovante bate com o relatório de{" "}
+                                    Este comprovante combina com o relatório de{" "}
                                     {formatReportDate(
                                       item.matchedRelatorio.dataTransacao
-                                    )}
+                                    )}{" "}
+                                    <span
+                                      className={cn(
+                                        "ml-1 rounded-md px-1.5 py-0.5 text-[11px] font-bold",
+                                        match.percent >= 80
+                                          ? "bg-emerald-100 text-emerald-800"
+                                          : match.percent >= 50
+                                            ? "bg-amber-100 text-amber-800"
+                                            : "bg-destructive/10 text-destructive"
+                                      )}
+                                    >
+                                      {match.percent}% de match
+                                    </span>
                                   </p>
                                   <p className="text-xs text-muted-foreground">
                                     <span className="font-semibold text-foreground">
@@ -1509,6 +2129,24 @@ export function ReceiptReader() {
                                       .replace(".", ",")}{" "}
                                     às {item.matchedRelatorio.horaTransacao}
                                   </p>
+                                  <div className="flex flex-wrap gap-1 pt-1">
+                                    {match.criteria.map((c) => (
+                                      <span
+                                        key={c.key}
+                                        className={cn(
+                                          "inline-flex items-center gap-0.5 rounded-md border px-1.5 py-0.5 text-[10px] font-medium",
+                                          c.score === 1
+                                            ? "border-emerald-300 bg-emerald-50 text-emerald-800"
+                                            : c.score > 0
+                                              ? "border-amber-300 bg-amber-50 text-amber-800"
+                                              : "border-border bg-secondary text-muted-foreground"
+                                        )}
+                                      >
+                                        {c.score === 1 ? "✓" : c.score > 0 ? "~" : "✗"}{" "}
+                                        {c.label}
+                                      </span>
+                                    ))}
+                                  </div>
                                 </div>
                                 <Badge
                                   variant={
@@ -1557,7 +2195,9 @@ export function ReceiptReader() {
                                     className="h-8 px-3 text-xs"
                                   >
                                     <Check className="h-3.5 w-3.5" />
-                                    Confirmar vínculo
+                                    {item.confirmRelatorioLink === true
+                                      ? "Vínculo confirmado"
+                                      : "Confirmar vínculo"}
                                   </Button>
                                   <Button
                                     type="button"
@@ -1586,7 +2226,8 @@ export function ReceiptReader() {
                                 </div>
                               </div>
                             </div>
-                          )}
+                            );
+                          })()}
                         </div>
                       )}
                     </div>
@@ -1605,16 +2246,22 @@ export function ReceiptReader() {
                   .map((item) => (
                     <div
                       key={item.id}
-                      className="flex items-center justify-between gap-2"
+                      className="flex flex-col gap-0.5"
                     >
-                      <span className="truncate">{item.fileName}</span>
-                      <span className="shrink-0">
-                        {item.status === "duplicate_db"
-                          ? "Já cadastrado no banco"
-                          : item.status === "duplicate_batch"
-                            ? "Duplicado no lote"
-                            : item.errorMessage || "Erro na leitura"}
-                      </span>
+                      <div className="flex items-center justify-between gap-2">
+                        <span className="truncate">{item.fileName}</span>
+                        <span className="shrink-0">
+                          {item.status === "duplicate_db"
+                            ? "Já cadastrado no banco"
+                            : item.status === "duplicate_batch"
+                              ? "Duplicado no lote"
+                              : item.errorMessage || "Erro na leitura"}
+                        </span>
+                      </div>
+                      {item.status === "duplicate_db" &&
+                        item.duplicateReason && (
+                          <p className="text-[11px]">{item.duplicateReason}</p>
+                        )}
                     </div>
                   ))}
               </div>
@@ -1626,24 +2273,71 @@ export function ReceiptReader() {
               </div>
             )}
 
-            {newItemsCount > 0 && (
+            {newItemsCount > 0 && (() => {
+              const selectedNewItems = bulkItems.filter(
+                (i) => i.status === "new" && i.selected
+              );
+              const missingDataItems = selectedNewItems.filter(
+                (i) =>
+                  !i.selectedClienteId ||
+                  !i.nomeComprovante.trim() ||
+                  !i.valor ||
+                  !i.dataTransacao
+              );
+              const pendingConfirmItems = selectedNewItems.filter(
+                (i) =>
+                  i.selectedClienteId &&
+                  i.nomeComprovante.trim() &&
+                  i.valor &&
+                  i.dataTransacao &&
+                  Boolean(i.matchedRelatorio) &&
+                  i.confirmRelatorioLink === null
+              );
+              const firstBlocking =
+                missingDataItems[0] || pendingConfirmItems[0] || null;
+              const blockingReasons: string[] = [];
+              if (missingDataItems.length > 0) {
+                blockingReasons.push(
+                  `${missingDataItems.length} com dados/cliente pendentes`
+                );
+              }
+              if (pendingConfirmItems.length > 0) {
+                blockingReasons.push(
+                  `${pendingConfirmItems.length} aguardando confirmação de vínculo com o relatório`
+                );
+              }
+
+              return (
+              <div className="space-y-2.5">
+                {firstBlocking && (
+                  <div className="flex flex-wrap items-center justify-between gap-2 rounded-xl border border-amber-300 bg-amber-50 px-3.5 py-2.5 text-xs text-amber-950">
+                    <span>
+                      <strong>Falta revisar antes de salvar:</strong>{" "}
+                      {blockingReasons.join(" • ")}.
+                    </span>
+                    <button
+                      type="button"
+                      onClick={() => {
+                        document
+                          .getElementById(`receipt-card-${firstBlocking.id}`)
+                          ?.scrollIntoView({
+                            behavior: "smooth",
+                            block: "center",
+                          });
+                      }}
+                      className="cursor-pointer font-semibold text-primary underline-offset-2 hover:underline"
+                    >
+                      Ir para o próximo pendente
+                    </button>
+                  </div>
+                )}
+
               <Button
                 type="button"
                 disabled={
                   bulkSaving ||
-                  bulkItems.filter((i) => i.status === "new" && i.selected)
-                    .length === 0 ||
-                  bulkItems.some(
-                    (i) =>
-                      i.status === "new" &&
-                      i.selected &&
-                      (!i.selectedClienteId ||
-                        !i.nomeComprovante.trim() ||
-                        !i.valor ||
-                        !i.dataTransacao ||
-                        (Boolean(i.matchedRelatorio) &&
-                          i.confirmRelatorioLink === null))
-                  )
+                  selectedNewItems.length === 0 ||
+                  Boolean(firstBlocking)
                 }
                 className="w-full"
                 onClick={async () => {
@@ -1676,12 +2370,57 @@ export function ReceiptReader() {
 
                   setBulkSaving(true);
                   const result = await comprovantesService.saveBatch(payload);
-                  setBulkSaving(false);
 
                   if (result.error) {
+                    setBulkSaving(false);
                     setBulkError(result.error);
                     return;
                   }
+
+                  // Vincular pagadores marcados como novos nomes no comprovante do cliente
+                  const namesToAddByCliente = new Map<string, Set<string>>();
+                  for (const item of selectedNew) {
+                    if (!item.linkPayerNameToCliente) continue;
+                    const payer = item.nomeComprovante.trim();
+                    if (!payer || !item.selectedClienteId) continue;
+                    const existingSet =
+                      namesToAddByCliente.get(item.selectedClienteId) ??
+                      new Set<string>();
+                    existingSet.add(payer);
+                    namesToAddByCliente.set(item.selectedClienteId, existingSet);
+                  }
+
+                  if (namesToAddByCliente.size > 0) {
+                    const updatedClientesMap = new Map<string, ClienteRow>();
+                    for (const [clienteId, newNames] of namesToAddByCliente) {
+                      const target = clientes.find((c) => c.id === clienteId);
+                      if (!target) continue;
+                      const currentNames = target.nomes_comprovante ?? [];
+                      const merged = [...currentNames];
+                      for (const name of newNames) {
+                        const already = merged.some(
+                          (n) => normalizeText(n) === normalizeText(name)
+                        );
+                        if (!already) merged.push(name);
+                      }
+                      if (merged.length > currentNames.length) {
+                        const { data: updatedCliente } =
+                          await clientesService.update(clienteId, {
+                            nomes_comprovante: merged,
+                          });
+                        if (updatedCliente) {
+                          updatedClientesMap.set(clienteId, updatedCliente);
+                        }
+                      }
+                    }
+                    if (updatedClientesMap.size > 0) {
+                      setClientes((prev) =>
+                        prev.map((c) => updatedClientesMap.get(c.id) ?? c)
+                      );
+                    }
+                  }
+
+                  setBulkSaving(false);
 
                   const ignoredBefore = bulkItems.filter(
                     (i) =>
@@ -1733,7 +2472,9 @@ export function ReceiptReader() {
                   </>
                 )}
               </Button>
-            )}
+              </div>
+              );
+            })()}
           </CardContent>
         </Card>
       )}
@@ -1885,6 +2626,98 @@ export function ReceiptReader() {
           </div>
         )}
       </ConfirmModal>
+
+      {previewModal && (
+        <div
+          role="dialog"
+          aria-modal="true"
+          aria-label={`Visualização de ${previewModal.fileName}`}
+          className="fixed inset-0 z-50 flex items-center justify-center bg-black/70 p-4"
+          onClick={() => setPreviewModal(null)}
+        >
+          <div
+            className="flex max-h-[90vh] w-full max-w-3xl flex-col overflow-hidden rounded-2xl border border-border bg-card shadow-2xl"
+            onClick={(e) => e.stopPropagation()}
+          >
+            <div className="flex flex-wrap items-center justify-between gap-2 border-b border-border px-4 py-3">
+              <p className="min-w-0 flex-1 truncate text-sm font-semibold text-foreground">
+                {previewModal.fileName}
+              </p>
+              <div className="flex items-center gap-1.5">
+                {!previewModal.isPdf && (
+                  <>
+                    <Button
+                      type="button"
+                      size="icon"
+                      variant="outline"
+                      onClick={() =>
+                        setPreviewZoom((z) => Math.max(0.5, z - 0.25))
+                      }
+                      title="Diminuir zoom"
+                      className="h-8 w-8"
+                    >
+                      <ZoomOut className="h-4 w-4" />
+                    </Button>
+                    <button
+                      type="button"
+                      onClick={() => setPreviewZoom(1)}
+                      className="min-w-12 cursor-pointer rounded-md px-1.5 py-1 text-center text-xs font-medium text-muted-foreground hover:bg-accent hover:text-foreground"
+                      title="Resetar zoom"
+                    >
+                      {Math.round(previewZoom * 100)}%
+                    </button>
+                    <Button
+                      type="button"
+                      size="icon"
+                      variant="outline"
+                      onClick={() =>
+                        setPreviewZoom((z) => Math.min(3, z + 0.25))
+                      }
+                      title="Aumentar zoom"
+                      className="h-8 w-8"
+                    >
+                      <ZoomIn className="h-4 w-4" />
+                    </Button>
+                  </>
+                )}
+                <Button
+                  type="button"
+                  size="icon"
+                  variant="ghost"
+                  onClick={() => setPreviewModal(null)}
+                  aria-label="Fechar visualização"
+                  className="h-8 w-8"
+                >
+                  <X className="h-4 w-4" />
+                </Button>
+              </div>
+            </div>
+
+            <div className="flex-1 overflow-auto bg-muted/40 p-4">
+              {previewModal.isPdf ? (
+                <iframe
+                  src={previewModal.url}
+                  title={previewModal.fileName}
+                  className="h-[72vh] w-full rounded-lg border border-border bg-white"
+                />
+              ) : (
+                <div className="flex min-h-full items-start justify-center">
+                  {/* eslint-disable-next-line @next/next/no-img-element */}
+                  <img
+                    src={previewModal.url}
+                    alt={previewModal.fileName}
+                    style={{
+                      width: `${Math.round(previewZoom * 100)}%`,
+                      maxWidth: previewZoom <= 1 ? "100%" : "none",
+                    }}
+                    className="rounded-lg border border-border bg-white shadow-sm transition-all"
+                  />
+                </div>
+              )}
+            </div>
+          </div>
+        </div>
+      )}
     </div>
   );
 }

@@ -1,9 +1,2 @@
-em leitor/
-me diga em que relatório esse comprovante vai ser vinculado, se já soubermos
-verifique pq selecionando um cliente, não consigo confirmar e salvar
-se algum comprovante for enviado duplicado, avise ao usuario num alert vermelho
-----
-atualizar o PWA
-atualizar favicon
 editar perfil
 esqueci a senha

@@ -6,7 +6,18 @@ export type ClienteInsert = Database["pix"]["Tables"]["clientes"]["Insert"];
 export type ClienteUpdate = Database["pix"]["Tables"]["clientes"]["Update"];
 export type RotaTipo = Database["pix"]["Enums"]["rota_tipo"];
 
+export async function createManyClientes(payload: ClienteInsert[]) {
+  const { data, error } = await supabase
+    .from("clientes")
+    .insert(payload)
+    .select();
+
+  return { data: data ?? [], error };
+}
+
 export const clientesService = {
+  createMany: createManyClientes,
+
   async list() {
     const { data, error } = await supabase
       .from("clientes")

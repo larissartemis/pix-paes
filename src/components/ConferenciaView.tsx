@@ -82,6 +82,13 @@ function formatIsoDateShort(dateIso: string | null): string {
   return `${dd}/${mm}`;
 }
 
+function shiftIsoDate(dateIso: string, deltaDays: number): string {
+  const parts = dateIso.split("-").map(Number);
+  if (parts.length !== 3 || parts.some(Number.isNaN)) return dateIso;
+  const d = new Date(Date.UTC(parts[0], parts[1] - 1, parts[2] + deltaDays));
+  return d.toISOString().slice(0, 10);
+}
+
 export function ConferenciaView() {
   const [selectedDate, setSelectedDate] = useState<string>("");
   const [availableDates, setAvailableDates] = useState<string[]>([]);
@@ -419,13 +426,8 @@ export function ConferenciaView() {
           <div className="flex flex-wrap items-center justify-between gap-3">
             <CardTitle className="text-base font-bold uppercase tracking-wide text-primary">
               Conferência de PIX
+              {selectedDate ? ` — ${formatIsoDateBr(selectedDate)}` : ""}
             </CardTitle>
-
-            <ReportCalendarPicker
-              value={selectedDate}
-              highlightedDates={availableDates}
-              onChange={(nextDate) => void handleDateChange(nextDate)}
-            />
           </div>
         </CardHeader>
 
@@ -581,6 +583,49 @@ export function ConferenciaView() {
         </Card>
       ) : !selectedDate || (rows.length === 0 && !loadingRows) ? (
         <Card>
+          {selectedDate && (
+            <CardHeader className="border-b border-border bg-card p-5">
+              <div className="flex flex-wrap items-center justify-between gap-3">
+                <CardTitle className="text-base font-bold uppercase tracking-wide text-primary">
+                  Pagamentos do dia {formatIsoDateBr(selectedDate)}
+                </CardTitle>
+
+                <div className="flex items-center gap-1.5">
+                  <Button
+                    type="button"
+                    variant="outline"
+                    size="icon"
+                    onClick={() =>
+                      void handleDateChange(shiftIsoDate(selectedDate, -1))
+                    }
+                    title="Dia anterior"
+                    aria-label="Dia anterior"
+                    className="h-9 w-9 shrink-0"
+                  >
+                    <ChevronLeft className="h-4 w-4" />
+                  </Button>
+                  <ReportCalendarPicker
+                    value={selectedDate}
+                    highlightedDates={availableDates}
+                    onChange={(nextDate) => void handleDateChange(nextDate)}
+                  />
+                  <Button
+                    type="button"
+                    variant="outline"
+                    size="icon"
+                    onClick={() =>
+                      void handleDateChange(shiftIsoDate(selectedDate, 1))
+                    }
+                    title="Próximo dia"
+                    aria-label="Próximo dia"
+                    className="h-9 w-9 shrink-0"
+                  >
+                    <ChevronRight className="h-4 w-4" />
+                  </Button>
+                </div>
+              </div>
+            </CardHeader>
+          )}
           <CardContent className="flex flex-col items-center justify-center gap-3 py-14 text-center">
             <div className="flex h-12 w-12 items-center justify-center rounded-2xl bg-primary/10 text-primary">
               <FileSpreadsheet className="h-6 w-6" />
@@ -606,9 +651,49 @@ export function ConferenciaView() {
         <Card className="overflow-hidden">
           <CardHeader className="border-b border-border bg-card p-5">
             <div className="flex flex-col gap-4">
-              <CardTitle className="text-base font-bold uppercase tracking-wide text-primary">
-                Pagamentos do dia {formatIsoDateBr(selectedDate)}
-              </CardTitle>
+              <div className="flex flex-wrap items-center justify-between gap-3">
+                <CardTitle className="text-base font-bold uppercase tracking-wide text-primary">
+                  Pagamentos do dia {formatIsoDateBr(selectedDate)}
+                </CardTitle>
+
+                <div className="flex items-center gap-1.5">
+                  <Button
+                    type="button"
+                    variant="outline"
+                    size="icon"
+                    disabled={!selectedDate}
+                    onClick={() =>
+                      selectedDate &&
+                      void handleDateChange(shiftIsoDate(selectedDate, -1))
+                    }
+                    title="Dia anterior"
+                    aria-label="Dia anterior"
+                    className="h-9 w-9 shrink-0"
+                  >
+                    <ChevronLeft className="h-4 w-4" />
+                  </Button>
+                  <ReportCalendarPicker
+                    value={selectedDate}
+                    highlightedDates={availableDates}
+                    onChange={(nextDate) => void handleDateChange(nextDate)}
+                  />
+                  <Button
+                    type="button"
+                    variant="outline"
+                    size="icon"
+                    disabled={!selectedDate}
+                    onClick={() =>
+                      selectedDate &&
+                      void handleDateChange(shiftIsoDate(selectedDate, 1))
+                    }
+                    title="Próximo dia"
+                    aria-label="Próximo dia"
+                    className="h-9 w-9 shrink-0"
+                  >
+                    <ChevronRight className="h-4 w-4" />
+                  </Button>
+                </div>
+              </div>
 
               {/* Filter Bar: [Filter Checkbox List] [Search Input] [Sort SelectList] [Reset Icon] [Auto-Match Sparkles Icon] */}
               <div className="flex flex-wrap items-center gap-2 border-t border-border pt-4">

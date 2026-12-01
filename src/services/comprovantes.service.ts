@@ -330,15 +330,30 @@ export function areNamesCompatibleForMatch(
   );
   if (!normA || !normB) return false;
   if (normA === normB) return true;
-  if (normA.includes(normB) || normB.includes(normA)) return true;
 
   const stopWords = new Set(["de", "da", "do", "das", "dos", "e"]);
   const tokensA = normA.split(" ").filter((t) => t.length >= 2 && !stopWords.has(t));
   const tokensB = normB.split(" ").filter((t) => t.length >= 2 && !stopWords.has(t));
   if (tokensA.length === 0 || tokensB.length === 0) return false;
 
+  const distinctiveA = tokensA.filter((t) => !COMMON_SURNAMES.has(t));
+  const distinctiveB = tokensB.filter((t) => !COMMON_SURNAMES.has(t));
+
+  // If either side has NO distinctive words (e.g. just "santos" or "maria silva"), never match by substring/partial
+  if (distinctiveA.length === 0 || distinctiveB.length === 0) return false;
+
+  const shorterTokens = tokensA.length <= tokensB.length ? tokensA : tokensB;
+  if (
+    shorterTokens.length >= 2 &&
+    (normA.includes(normB) || normB.includes(normA))
+  ) {
+    return true;
+  }
+
   if (tokensA[0] !== tokensB[0]) return false;
-  if (tokensA.length === 1 || tokensB.length === 1) return true;
+  if (tokensA.length === 1 || tokensB.length === 1) {
+    return !COMMON_SURNAMES.has(tokensA[0]);
+  }
 
   const setB = new Set(tokensB.slice(1));
   return tokensA.slice(1).some((t) => setB.has(t));
@@ -369,6 +384,12 @@ export function isSameReceiptComposite(
 ): boolean {
   if (areTransactionIdsEquivalent(a.idTransacao, b.idTransacao)) {
     return true;
+  }
+
+  // Se ambos têm ID da transação e eles não são equivalentes, são transações diferentes.
+  // A comparação por valor/data/nome só vale quando algum dos lados não tem ID.
+  if (a.idTransacao?.trim() && b.idTransacao?.trim()) {
+    return false;
   }
 
   const dateA = (a.dataTransacao || "").trim();
@@ -404,42 +425,204 @@ export function isSameReceiptComposite(
   return false;
 }
 
+export interface MatchBreakdown {
+  percent: number;
+  criteria: Array<{
+    key: "id" | "nome" | "valor" | "data" | "hora";
+    label: string;
+    weight: number;
+    score: number; // 0..1
+  }>;
+}
+
+/**
+ * Percentual de combinação entre comprovante e lançamento do relatório.
+ * Pesos: ID da transação 40, valor 25, nome 20, data 10, hora 5.
+ */
+export function computeReceiptMatchPercent(
+  receipt: {
+    idTransacao?: string | null;
+    nomes: Array<string | null | undefined>;
+    valor?: string | number | null;
+    dataTransacao?: string | null;
+    horaTransacao?: string | null;
+  },
+  relatorio: {
+    idTransacao?: string | null;
+    nomeRelatorio?: string | null;
+    valor?: string | number | null;
+    dataTransacao?: string | null;
+    horaTransacao?: string | null;
+  }
+): MatchBreakdown {
+  const idScore = areTransactionIdsEquivalent(
+    receipt.idTransacao,
+    relatorio.idTransacao
+  )
+    ? 1
+    : 0;
+
+  const nomeScore = receipt.nomes.some((n) =>
+    areNamesCompatibleForMatch(n, relatorio.nomeRelatorio)
+  )
+    ? 1
+    : 0;
+
+  const valorA = Math.round(Number(receipt.valor || 0) * 100);
+  const valorB = Math.round(Number(relatorio.valor || 0) * 100);
+  const valorScore = valorA > 0 && valorA === valorB ? 1 : 0;
+
+  const dataScore =
+    receipt.dataTransacao &&
+    relatorio.dataTransacao &&
+    receipt.dataTransacao === relatorio.dataTransacao
+      ? 1
+      : 0;
+
+  const minA = parseTimeToMinutes(receipt.horaTransacao);
+  const minB = parseTimeToMinutes(relatorio.horaTransacao);
+  let horaScore = 0;
+  if (minA !== null && minB !== null) {
+    const diff = Math.abs(minA - minB);
+    horaScore = diff <= 5 ? 1 : diff <= 30 ? 0.5 : 0;
+  }
+
+  const criteria: MatchBreakdown["criteria"] = [
+    { key: "id", label: "ID", weight: 40, score: idScore },
+    { key: "valor", label: "Valor", weight: 25, score: valorScore },
+    { key: "nome", label: "Nome", weight: 20, score: nomeScore },
+    { key: "data", label: "Data", weight: 10, score: dataScore },
+    { key: "hora", label: "Hora", weight: 5, score: horaScore },
+  ];
+
+  const percent = Math.round(
+    criteria.reduce((acc, c) => acc + c.weight * c.score, 0)
+  );
+  return { percent, criteria };
+}
+
+function shiftIsoDate(isoDate: string, deltaDays: number): string {
+  const parts = isoDate.split("-").map(Number);
+  if (parts.length !== 3 || parts.some(Number.isNaN)) return isoDate;
+  const d = new Date(Date.UTC(parts[0], parts[1] - 1, parts[2] + deltaDays));
+  return d.toISOString().slice(0, 10);
+}
+
+function buildDateAndIdWindow(
+  dates: string[],
+  txIds: string[]
+): {
+  minDate: string | null;
+  maxDate: string | null;
+  uniqueIds: string[];
+} {
+  const validDates = dates.filter((d) => /^\d{4}-\d{2}-\d{2}$/.test(d)).sort();
+  const uniqueIds = Array.from(new Set(txIds.map((id) => id.trim()).filter(Boolean)));
+  return {
+    minDate: validDates.length > 0 ? shiftIsoDate(validDates[0], -3) : null,
+    maxDate:
+      validDates.length > 0
+        ? shiftIsoDate(validDates[validDates.length - 1], 5)
+        : null,
+    uniqueIds,
+  };
+}
+
 export const comprovantesService = {
   async inspectReceiptCandidates(
     candidates: ReceiptLookupCandidate[]
   ): Promise<{
     duplicateDbKeys: Set<string>;
+    duplicateReasons: Map<string, string>;
     matchedRelatorios: Map<string, RelatorioMatchCandidate>;
     error: string | null;
   }> {
     const duplicateDbKeys = new Set<string>();
+    const duplicateReasons = new Map<string, string>();
     const matchedRelatorios = new Map<string, RelatorioMatchCandidate>();
 
     if (candidates.length === 0) {
-      return { duplicateDbKeys, matchedRelatorios, error: null };
+      return { duplicateDbKeys, duplicateReasons, matchedRelatorios, error: null };
     }
 
-    const [{ data: existingComps, error: compErr }, { data: allRelatorios, error: relErr }] =
-      await Promise.all([
-        supabase
-          .from("comprovantes")
-          .select("id, id_transacao, data_transacao, hora_transacao, valor, nome_comprovante"),
-        supabase
-          .from("relatorios")
-          .select(
-            "id, id_transacao, data_transacao, hora_transacao, valor, nome_relatorio, conciliado, id_comprovante"
-          )
-          .order("data_transacao", { ascending: true })
-          .order("hora_transacao", { ascending: true }),
-      ]);
+    const { minDate, maxDate, uniqueIds } = buildDateAndIdWindow(
+      candidates.map((c) => c.dataTransacao),
+      candidates.map((c) => c.idTransacao)
+    );
+
+    let compByDateQuery = supabase
+      .from("comprovantes")
+      .select("id, id_transacao, data_transacao, hora_transacao, valor, nome_comprovante");
+    if (minDate && maxDate) {
+      compByDateQuery = compByDateQuery
+        .gte("data_transacao", minDate)
+        .lte("data_transacao", maxDate);
+    }
+
+    let relByDateQuery = supabase
+      .from("relatorios")
+      .select(
+        "id, id_transacao, data_transacao, hora_transacao, valor, nome_relatorio, conciliado, id_comprovante"
+      )
+      .order("data_transacao", { ascending: true })
+      .order("hora_transacao", { ascending: true });
+    if (minDate && maxDate) {
+      relByDateQuery = relByDateQuery
+        .gte("data_transacao", minDate)
+        .lte("data_transacao", maxDate);
+    }
+
+    const [
+      { data: compByDate, error: compErr },
+      { data: compById, error: compIdErr },
+      { data: relByDate, error: relErr },
+      { data: relById, error: relIdErr },
+    ] = await Promise.all([
+      compByDateQuery,
+      uniqueIds.length > 0
+        ? supabase
+            .from("comprovantes")
+            .select("id, id_transacao, data_transacao, hora_transacao, valor, nome_comprovante")
+            .in("id_transacao", uniqueIds)
+        : Promise.resolve({ data: [], error: null }),
+      relByDateQuery,
+      uniqueIds.length > 0
+        ? supabase
+            .from("relatorios")
+            .select(
+              "id, id_transacao, data_transacao, hora_transacao, valor, nome_relatorio, conciliado, id_comprovante"
+            )
+            .in("id_transacao", uniqueIds)
+        : Promise.resolve({ data: [], error: null }),
+    ]);
 
     const errors = [
-      compErr && `Erro ao verificar comprovantes: ${compErr.message}`,
-      relErr && `Erro ao consultar relatórios: ${relErr.message}`,
+      (compErr || compIdErr) &&
+        `Erro ao verificar comprovantes: ${(compErr || compIdErr)?.message}`,
+      (relErr || relIdErr) &&
+        `Erro ao consultar relatórios: ${(relErr || relIdErr)?.message}`,
     ].filter(Boolean);
 
-    const compRows = existingComps ?? [];
-    const relRows = allRelatorios ?? [];
+    const compMap = new Map<string, NonNullable<typeof compByDate>[number]>();
+    for (const row of [...(compByDate ?? []), ...(compById ?? [])]) {
+      compMap.set(row.id, row);
+    }
+    const compRows = Array.from(compMap.values());
+
+    const relMap = new Map<string, NonNullable<typeof relByDate>[number]>();
+    for (const row of [...(relByDate ?? []), ...(relById ?? [])]) {
+      relMap.set(row.id, row);
+    }
+    const allRelRows = Array.from(relMap.values()).sort((a, b) => {
+      const dateCmp = a.data_transacao.localeCompare(b.data_transacao);
+      if (dateCmp !== 0) return dateCmp;
+      return (a.hora_transacao || "").localeCompare(b.hora_transacao || "");
+    });
+
+    // Somente linhas de relatório ainda sem comprovante vinculado podem receber novos matches
+    const unlinkedRelRows = allRelRows.filter(
+      (r) => !r.conciliado && !r.id_comprovante
+    );
 
     for (const cand of candidates) {
       const isDupInComps = compRows.some((row) =>
@@ -463,9 +646,13 @@ export const comprovantesService = {
 
       if (isDupInComps) {
         duplicateDbKeys.add(cand.key);
+        duplicateReasons.set(
+          cand.key,
+          "Mesmo ID da transação (ou mesmo valor, data e pagador) de um comprovante já salvo."
+        );
       }
 
-      // Now look for matching row in relatorios
+      // Now look for matching row in unlinked relatorios
       const candTx = cand.idTransacao.trim();
       const candValorCents = Math.round(Number(cand.valor || 0) * 100);
       const candDate = cand.dataTransacao.trim();
@@ -478,16 +665,35 @@ export const comprovantesService = {
         )
       );
 
-      // 1. Direct or OCR-tolerant ID da transação match
+      // Se o mesmo ID de transação já está vinculado a um comprovante no relatório, marca como duplicado
+      if (candTx) {
+        const alreadyLinkedByTx = allRelRows.find(
+          (r) =>
+            (r.conciliado || Boolean(r.id_comprovante)) &&
+            areTransactionIdsEquivalent(candTx, r.id_transacao)
+        );
+        if (alreadyLinkedByTx) {
+          duplicateDbKeys.add(cand.key);
+          duplicateReasons.set(
+            cand.key,
+            "O ID da transação já está vinculado a um comprovante no relatório."
+          );
+          continue;
+        }
+      }
+
+      // 1. Direct or OCR-tolerant ID da transação match (somente não vinculados)
       let matchedRel =
         candTx
-          ? relRows.find((r) => areTransactionIdsEquivalent(candTx, r.id_transacao))
+          ? unlinkedRelRows.find((r) =>
+              areTransactionIdsEquivalent(candTx, r.id_transacao)
+            )
           : undefined;
       let matchReason = "ID da transação";
 
-      // 2. Same date + exact value + compatible name (or very close time <= 5 min when E2E prefix matches)
+      // 2. Same date + exact value + compatible name
       if (!matchedRel && candDate && candValorCents > 0) {
-        const sameDateCandidates = relRows.filter((r) => {
+        const sameDateCandidates = unlinkedRelRows.filter((r) => {
           if (r.data_transacao !== candDate) return false;
           if (Math.round(Number(r.valor || 0) * 100) !== candValorCents) return false;
           const nameOk = allCandNames.some((n) =>
@@ -523,8 +729,7 @@ export const comprovantesService = {
 
       // 3. Future report date (relatorio.data_transacao > cand.dataTransacao) + exact value + compatible name
       if (!matchedRel && candDate && candValorCents > 0) {
-        const futureCandidates = relRows.filter((r) => {
-          if (r.conciliado || r.id_comprovante) return false;
+        const futureCandidates = unlinkedRelRows.filter((r) => {
           if (r.data_transacao <= candDate) return false;
           if (Math.round(Number(r.valor || 0) * 100) !== candValorCents) return false;
           return allCandNames.some((n) =>
@@ -539,10 +744,6 @@ export const comprovantesService = {
       }
 
       if (matchedRel) {
-        if (matchedRel.id_comprovante) {
-          // This report transaction already has a linked receipt in the database!
-          duplicateDbKeys.add(cand.key);
-        }
         matchedRelatorios.set(cand.key, {
           relatorioId: matchedRel.id,
           nomeRelatorio: matchedRel.nome_relatorio,
@@ -559,6 +760,7 @@ export const comprovantesService = {
 
     return {
       duplicateDbKeys,
+      duplicateReasons,
       matchedRelatorios,
       error: errors.length > 0 ? errors.join(" ") : null,
     };
@@ -644,20 +846,49 @@ export const comprovantesService = {
       };
     }
 
-    const { data: existingComps, error: checkError } = await supabase
+    const { minDate, maxDate, uniqueIds } = buildDateAndIdWindow(
+      items.map((i) => i.data_transacao),
+      items.map((i) => i.id_transacao || "")
+    );
+
+    let compByDateQuery = supabase
       .from("comprovantes")
       .select("id, id_transacao, data_transacao, hora_transacao, valor, nome_comprovante");
+    if (minDate && maxDate) {
+      compByDateQuery = compByDateQuery
+        .gte("data_transacao", minDate)
+        .lte("data_transacao", maxDate);
+    }
 
-    if (checkError) {
+    const [
+      { data: compByDate, error: checkError },
+      { data: compById, error: checkIdError },
+    ] = await Promise.all([
+      compByDateQuery,
+      uniqueIds.length > 0
+        ? supabase
+            .from("comprovantes")
+            .select("id, id_transacao, data_transacao, hora_transacao, valor, nome_comprovante")
+            .in("id_transacao", uniqueIds)
+        : Promise.resolve({ data: [], error: null }),
+    ]);
+
+    if (checkError || checkIdError) {
       return {
         insertedCount: 0,
         reconciledCount: 0,
         skippedCount: 0,
-        error: `Erro ao verificar comprovantes existentes: ${checkError.message}`,
+        error: `Erro ao verificar comprovantes existentes: ${
+          (checkError || checkIdError)?.message
+        }`,
       };
     }
 
-    const existingRows = existingComps ?? [];
+    const compMap = new Map<string, NonNullable<typeof compByDate>[number]>();
+    for (const row of [...(compByDate ?? []), ...(compById ?? [])]) {
+      compMap.set(row.id, row);
+    }
+    const existingRows = Array.from(compMap.values());
     const acceptedInBatch: SaveBatchItemInput[] = [];
     let skippedCount = 0;
 

@@ -1,6 +1,6 @@
 "use client";
 
-import React, { useCallback, useEffect, useMemo, useState } from "react";
+import React, { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import {
   CheckCircle2,
   ChevronLeft,
@@ -11,9 +11,11 @@ import {
   Phone,
   Plus,
   Search,
+  Upload,
   Users,
   X,
 } from "lucide-react";
+import { normalizeCsvName, parseClientesCsv } from "@/lib/clientes-csv";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
 import {
@@ -31,6 +33,7 @@ import {
   type ClienteRow,
   type RotaTipo,
   clientesService,
+  createManyClientes,
 } from "@/services/clientes.service";
 
 interface ClienteFormState {
@@ -155,6 +158,9 @@ export default function ClientesPage() {
   const [clientes, setClientes] = useState<ClienteRow[]>([]);
   const [loading, setLoading] = useState(true);
   const [saving, setSaving] = useState(false);
+  const [importing, setImporting] = useState(false);
+  const csvInputRef = useRef<HTMLInputElement | null>(null);
+  const formCardRef = useRef<HTMLDivElement | null>(null);
   const [error, setError] = useState<string | null>(null);
   const [feedback, setFeedback] = useState<string | null>(null);
 
@@ -185,6 +191,15 @@ export default function ClientesPage() {
   useEffect(() => {
     loadClientes();
   }, [loadClientes]);
+
+  // Ao abrir o formulário (novo/editar), rola a página até ele
+  useEffect(() => {
+    if (!formOpen) return;
+    const id = requestAnimationFrame(() => {
+      formCardRef.current?.scrollIntoView({ behavior: "smooth", block: "start" });
+    });
+    return () => cancelAnimationFrame(id);
+  }, [formOpen, editingId]);
 
   const filteredClientes = useMemo(() => {
     const query = search.trim().toLowerCase();
@@ -305,6 +320,68 @@ export default function ClientesPage() {
     closeForm();
   }
 
+  async function handleCsvSelected(file: File) {
+    setError(null);
+    setFeedback(null);
+    setImporting(true);
+
+    try {
+      const groups = parseClientesCsv(await file.text());
+      if (groups.length === 0) {
+        setError("Nenhum cliente encontrado no CSV.");
+        return;
+      }
+
+      const existingKeys = new Set(
+        clientes.flatMap((c) => (c.nomes_comprovante ?? []).map(normalizeCsvName))
+      );
+      const toCreate = groups.filter((g) => !existingKeys.has(g.key));
+      const skipped = groups.length - toCreate.length;
+
+      if (toCreate.length === 0) {
+        setFeedback(`Todos os ${groups.length} clientes do CSV já estavam cadastrados.`);
+        return;
+      }
+
+      const created: ClienteRow[] = [];
+      const chunkSize = 100;
+      for (let i = 0; i < toCreate.length; i += chunkSize) {
+        const chunk = toCreate.slice(i, i + chunkSize).map((g) => ({
+          nome_loja: g.nomeLoja,
+          cidade: null,
+          rota: null,
+          telefone: null,
+          ativo: g.ativo,
+          nomes_comprovante: g.nomesComprovante,
+          nomes_relatorio: g.nomesRelatorio,
+        }));
+        const { data, error: insertError } = await createManyClientes(chunk);
+        if (insertError) {
+          setError(
+            `Erro ao importar (${created.length} já cadastrados antes da falha): ${insertError.message}`
+          );
+          break;
+        }
+        created.push(...data);
+      }
+
+      if (created.length > 0) {
+        setClientes((prev) =>
+          [...prev, ...created].sort((a, b) =>
+            a.nome_loja.localeCompare(b.nome_loja)
+          )
+        );
+        setFeedback(
+          `${created.length} clientes importados${
+            skipped > 0 ? ` (${skipped} já existiam e foram ignorados)` : ""
+          }.`
+        );
+      }
+    } finally {
+      setImporting(false);
+    }
+  }
+
   async function handleToggleAtivo(cliente: ClienteRow) {
     setError(null);
     setFeedback(null);
@@ -333,10 +410,37 @@ export default function ClientesPage() {
               Clientes
             </CardTitle>
 
-            <Button onClick={openNewForm} size="sm">
-              <Plus className="h-4 w-4" />
-              Novo cliente
-            </Button>
+            <div className="flex flex-wrap items-center gap-2">
+              <input
+                ref={csvInputRef}
+                type="file"
+                accept=".csv,text/csv"
+                className="hidden"
+                onChange={(e) => {
+                  const file = e.target.files?.[0];
+                  if (file) void handleCsvSelected(file);
+                  e.target.value = "";
+                }}
+              />
+              <Button
+                type="button"
+                variant="outline"
+                size="sm"
+                disabled={importing}
+                onClick={() => csvInputRef.current?.click()}
+              >
+                {importing ? (
+                  <Loader2 className="h-4 w-4 animate-spin" />
+                ) : (
+                  <Upload className="h-4 w-4" />
+                )}
+                Importar CSV
+              </Button>
+              <Button onClick={openNewForm} size="sm">
+                <Plus className="h-4 w-4" />
+                Novo cliente
+              </Button>
+            </div>
           </div>
         </CardHeader>
 
@@ -406,7 +510,7 @@ export default function ClientesPage() {
       )}
 
       {formOpen && (
-        <Card className="border-primary/25">
+        <Card ref={formCardRef} className="scroll-mt-4 border-primary/25">
           <CardHeader className="flex flex-row items-start justify-between space-y-0">
             <div className="space-y-1">
               <CardTitle>
